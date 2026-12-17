@@ -421,7 +421,8 @@ class ClusterWidget(QWidget):
         self.extra = {"mem_used_gb": None, "mem_load": None,
                       "disk_c_rate": None, "disk_d_rate": None,
                       "wifi_pct": None, "battery_pct": None,
-                      "battery_state": None}
+                      "battery_state": None,
+                      "has_wifi_device": False, "has_battery_device": False}
         # 磁盘速率自适应峰值（血槽比例尺，缓慢衰减）
         self._disk_peak = {"C": 50.0, "D": 50.0}
         # 指针样式：{仪表 key: True}
@@ -514,7 +515,8 @@ class ClusterWidget(QWidget):
 
     def set_extra(self, mem_used_gb, mem_load=None, disk_c_rate=None,
                   disk_d_rate=None, wifi_pct=None, battery_pct=None,
-                  battery_state=None):
+                  battery_state=None,
+                  has_wifi_device=False, has_battery_device=False):
         self.extra["mem_used_gb"] = mem_used_gb
         self.extra["mem_load"] = mem_load
         self.extra["disk_c_rate"] = disk_c_rate
@@ -522,6 +524,8 @@ class ClusterWidget(QWidget):
         self.extra["wifi_pct"] = wifi_pct
         self.extra["battery_pct"] = battery_pct
         self.extra["battery_state"] = battery_state
+        self.extra["has_wifi_device"] = has_wifi_device
+        self.extra["has_battery_device"] = has_battery_device
         # 峰值缓慢衰减，让血槽对突发速率敏感
         for L, v in (("C", disk_c_rate), ("D", disk_d_rate)):
             if v is not None:
@@ -1111,124 +1115,127 @@ class ClusterWidget(QWidget):
                        Qt.AlignLeft | Qt.AlignVCenter, fmt_rate(val))
             y += 25
 
-        # --- 右上：WiFi（长槽）/ 电量（短槽），与左侧镜像对称 ---
-        # 布局（左->右）：数字(右对齐) | 分格槽 | 小图标
-        wifi = self.extra.get("wifi_pct")
-        bat = self.extra.get("battery_pct")
+        # --- 右上：WiFi / 电量横槽 ---
+        # has_wifi_device=False → 无 WiFi 网卡 → 跳过
+        # has_battery_device=False → 台式机无电池 → 跳过
+        has_wifi = self.extra.get("has_wifi_device", False)
+        has_bat = self.extra.get("has_battery_device", False)
+        wifi_pct = self.extra.get("wifi_pct", 0) or 0
+        bat_pct = self.extra.get("battery_pct", 0) or 0
         on_c = C(th["side_on"])
         off_c = C(th["side_off"])
 
-        # WiFi 行（y=23，长槽 100）
-        if wifi is None:
-            lv = 0
-        elif wifi >= 70:
-            lv = 3
-        elif wifi >= 40:
-            lv = 2
-        else:
-            lv = 1
-        wgx, wgy = 581, 27   # 图标圆点，弧在其上方
-        p.setPen(Qt.NoPen)
-        p.setBrush(on_c if lv >= 1 else off_c)
-        p.drawEllipse(QPointF(wgx, wgy), 1.5, 1.5)
-        for i, rr in enumerate((4.0, 7.5)):
-            p.setPen(QPen(on_c if lv >= i + 2 else off_c, 1.6,
-                          Qt.SolidLine, Qt.RoundCap))
-            p.setBrush(Qt.NoBrush)
-            p.drawArc(arc_rect(wgx, wgy, rr), 50 * 16, 80 * 16)
-        self._seg_bar(p, 474, 23, 100, 7,
-                      None if wifi is None else wifi / 100.0, on_c)
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.setPen(C(th["text_main"]))
-        wtxt = "--" if wifi is None else f"{wifi}%"
-        p.drawText(QRectF(411, 15, 56, 16),
-                   Qt.AlignRight | Qt.AlignVCenter, wtxt)
+        right_rows = []
+        if has_wifi:
+            right_rows.append(("wifi", wifi_pct))
+        if has_bat:
+            right_rows.append(("bat", bat_pct))
 
-        # 电量行（y=48，短槽 60，充电宝式 5 格）
-        bat_col = self._bat_color(bat)
-        bstate = self.extra.get("battery_state")
-        self._bat_seg(p, 514, 48, 60, 7, bat, bat_col, bstate)
-        # 电池小图标（含填充）
-        bgx, bgy, bgw, bgh = 578, 43.5, 18, 9
-        p.setPen(QPen(C(th["stroke"]), 1.1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(bgx, bgy, bgw, bgh), 2.5, 2.5)
-        p.setPen(Qt.NoPen)
-        p.setBrush(C(th["stroke"]))
-        p.drawRoundedRect(QRectF(bgx + bgw + 1, bgy + 2.5, 2.5, 4), 1, 1)
-        if bat is not None:
-            fw = (bgw - 3) * max(0.0, min(1.0, bat / 100.0))
-            if fw > 0.5:
-                p.setBrush(bat_col)
-                p.drawRoundedRect(QRectF(bgx + 1.5, bgy + 1.5, fw, bgh - 3),
-                                  1.5, 1.5)
-        if bstate in ("charging", "full"):
-            self._draw_plug(p, bgx + bgw + 12, bgy + bgh / 2)  # 右侧插头
-        btxt = "--" if bat is None else f"{bat}%"
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.setPen(C(th["text_main"]))
-        p.drawText(QRectF(452, 40, 55, 16),
-                   Qt.AlignRight | Qt.AlignVCenter, btxt)
+        y_cur = 23
+        for kind, val in right_rows:
+            if kind == "wifi":
+                # WiFi 小图标等级
+                lv = 0 if val is None else (
+                    3 if val >= 70 else 2 if val >= 40 else 1)
+                wgx, wgy = 581, y_cur + 4
+                p.setPen(Qt.NoPen)
+                p.setBrush(on_c if lv >= 1 else off_c)
+                p.drawEllipse(QPointF(wgx, wgy), 1.5, 1.5)
+                for i, rr in enumerate((4.0, 7.5)):
+                    p.setPen(QPen(on_c if lv >= i + 2 else off_c, 1.6,
+                                  Qt.SolidLine, Qt.RoundCap))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawArc(arc_rect(wgx, wgy, rr), 50 * 16, 80 * 16)
+                self._seg_bar(p, 474, y_cur, 100, 7, val / 100.0, on_c)
+                p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                p.setPen(C(th["text_main"]))
+                p.drawText(QRectF(411, y_cur - 8, 56, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, f"{val}%")
+            else:  # battery
+                bat_col = self._bat_color(val)
+                bstate = self.extra.get("battery_state")
+                self._bat_seg(p, 514, y_cur, 60, 7, val, bat_col, bstate)
+                bgx, bgy, bgw, bgh = 578, y_cur - 4.5, 18, 9
+                p.setPen(QPen(C(th["stroke"]), 1.1))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(bgx, bgy, bgw, bgh), 2.5, 2.5)
+                p.setPen(Qt.NoPen)
+                p.setBrush(C(th["stroke"]))
+                p.drawRoundedRect(QRectF(bgx + bgw + 1, bgy + 2.5, 2.5, 4), 1, 1)
+                fw = (bgw - 3) * max(0.0, min(1.0, val / 100.0))
+                if fw > 0.5:
+                    p.setBrush(bat_col)
+                    p.drawRoundedRect(QRectF(bgx + 1.5, bgy + 1.5, fw, bgh - 3),
+                                      1.5, 1.5)
+                if bstate in ("charging", "full"):
+                    self._draw_plug(p, bgx + bgw + 12, bgy + bgh / 2)
+                p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                p.setPen(C(th["text_main"]))
+                p.drawText(QRectF(452, y_cur - 8, 55, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, f"{val}%")
+            y_cur += 25
 
     def _draw_side_widgets_v(self, p):
         """竖版：顶部两行 WiFi/电量，底部两行 C:/D: 磁盘速率"""
         th = self._th
         disk_grad = self._disk_grad()
-        wifi = self.extra.get("wifi_pct")
-        bat = self.extra.get("battery_pct")
         on_c = C(th["side_on"])
         off_c = C(th["side_off"])
 
-        # --- WiFi 行 y=16：数字(右对齐) | 分格槽 | 图标 ---
-        if wifi is None:
-            lv = 0
-        elif wifi >= 70:
-            lv = 3
-        elif wifi >= 40:
-            lv = 2
-        else:
-            lv = 1
-        wgx, wgy = 174, 20
-        p.setPen(Qt.NoPen)
-        p.setBrush(on_c if lv >= 1 else off_c)
-        p.drawEllipse(QPointF(wgx, wgy), 1.5, 1.5)
-        for i, rr in enumerate((4.0, 7.5)):
-            p.setPen(QPen(on_c if lv >= i + 2 else off_c, 1.6,
-                          Qt.SolidLine, Qt.RoundCap))
-            p.setBrush(Qt.NoBrush)
-            p.drawArc(arc_rect(wgx, wgy, rr), 50 * 16, 80 * 16)
-        self._seg_bar(p, 62, 16, 96, 7,
-                      None if wifi is None else wifi / 100.0, on_c)
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.setPen(C(th["text_main"]))
-        wtxt = "--" if wifi is None else f"{wifi}%"
-        p.drawText(QRectF(8, 8, 48, 16),
-                   Qt.AlignRight | Qt.AlignVCenter, wtxt)
+        # --- 顶部 WiFi / 电量行，动态跳过无设备 ---
+        has_wifi = self.extra.get("has_wifi_device", False)
+        has_bat = self.extra.get("has_battery_device", False)
+        wifi_pct = self.extra.get("wifi_pct", 0) or 0
+        bat_pct = self.extra.get("battery_pct", 0) or 0
 
-        # --- 电量行 y=38（充电宝式 5 格） ---
-        bat_col = self._bat_color(bat)
-        bstate = self.extra.get("battery_state")
-        self._bat_seg(p, 62, 38, 60, 7, bat, bat_col, bstate)
-        bgx, bgy, bgw, bgh = 128, 33.5, 18, 9
-        p.setPen(QPen(C(th["stroke"]), 1.1))
-        p.setBrush(Qt.NoBrush)
-        p.drawRoundedRect(QRectF(bgx, bgy, bgw, bgh), 2.5, 2.5)
-        p.setPen(Qt.NoPen)
-        p.setBrush(C(th["stroke"]))
-        p.drawRoundedRect(QRectF(bgx + bgw + 1, bgy + 2.5, 2.5, 4), 1, 1)
-        if bat is not None:
-            fw = (bgw - 3) * max(0.0, min(1.0, bat / 100.0))
-            if fw > 0.5:
-                p.setBrush(bat_col)
-                p.drawRoundedRect(QRectF(bgx + 1.5, bgy + 1.5, fw, bgh - 3),
-                                  1.5, 1.5)
-        if bstate in ("charging", "full"):
-            self._draw_plug(p, bgx + bgw + 12, bgy + bgh / 2)  # 右侧插头
-        btxt = "--" if bat is None else f"{bat}%"
-        p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
-        p.setPen(C(th["text_main"]))
-        p.drawText(QRectF(8, 30, 48, 16),
-                   Qt.AlignRight | Qt.AlignVCenter, btxt)
+        top_rows = []
+        if has_wifi:
+            top_rows.append(("wifi", wifi_pct))
+        if has_bat:
+            top_rows.append(("bat", bat_pct))
+
+        y_cur = 16
+        for kind, val in top_rows:
+            if kind == "wifi":
+                lv = 0 if val is None else (
+                    3 if val >= 70 else 2 if val >= 40 else 1)
+                wgx, wgy = 174, y_cur + 4
+                p.setPen(Qt.NoPen)
+                p.setBrush(on_c if lv >= 1 else off_c)
+                p.drawEllipse(QPointF(wgx, wgy), 1.5, 1.5)
+                for i, rr in enumerate((4.0, 7.5)):
+                    p.setPen(QPen(on_c if lv >= i + 2 else off_c, 1.6,
+                                  Qt.SolidLine, Qt.RoundCap))
+                    p.setBrush(Qt.NoBrush)
+                    p.drawArc(arc_rect(wgx, wgy, rr), 50 * 16, 80 * 16)
+                self._seg_bar(p, 62, y_cur, 96, 7, val / 100.0, on_c)
+                p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                p.setPen(C(th["text_main"]))
+                p.drawText(QRectF(8, y_cur - 8, 48, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, f"{val}%")
+            else:  # battery
+                bat_col = self._bat_color(val)
+                bstate = self.extra.get("battery_state")
+                self._bat_seg(p, 62, y_cur, 60, 7, val, bat_col, bstate)
+                bgx, bgy, bgw, bgh = 128, y_cur - 4.5, 18, 9
+                p.setPen(QPen(C(th["stroke"]), 1.1))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(bgx, bgy, bgw, bgh), 2.5, 2.5)
+                p.setPen(Qt.NoPen)
+                p.setBrush(C(th["stroke"]))
+                p.drawRoundedRect(QRectF(bgx + bgw + 1, bgy + 2.5, 2.5, 4), 1, 1)
+                fw = (bgw - 3) * max(0.0, min(1.0, val / 100.0))
+                if fw > 0.5:
+                    p.setBrush(bat_col)
+                    p.drawRoundedRect(QRectF(bgx + 1.5, bgy + 1.5, fw, bgh - 3),
+                                      1.5, 1.5)
+                if bstate in ("charging", "full"):
+                    self._draw_plug(p, bgx + bgw + 12, bgy + bgh / 2)
+                p.setFont(QFont("Segoe UI", 9, QFont.Weight.Bold))
+                p.setPen(C(th["text_main"]))
+                p.drawText(QRectF(8, y_cur - 8, 48, 16),
+                           Qt.AlignRight | Qt.AlignVCenter, f"{val}%")
+            y_cur += 22
 
         # --- 磁盘行 y=618 / 640（仪表最下方） ---
         rows = [("C:", self.extra.get("disk_c_rate"), 96),
@@ -1471,8 +1478,12 @@ class ClusterWidget(QWidget):
                            ly - (tbr.top() + tbr.bottom()) / 2), lab)
 
     def _draw_needle_gauge(self, p, key, cx, cy, r, vmin, vmax, ca, cb,
-                           label, unit, raw, raw2=None, ca2=None, win_cy=None):
-        """模拟摆动指针表：量程色带 + 刻度 + 指针 + 底部数字窗"""
+                           label, unit, raw, raw2=None, ca2=None, win_cy=None,
+                           is_rate=False):
+        """模拟摆动指针表：量程色带 + 刻度 + 指针 + 底部数字窗
+
+        is_rate=True 时读数窗用 rate_parts 格式化（网络速率 MB/s 需小数），
+        否则走 .0f 整数格式化（温度/占用率）。"""
         th = self._th
         self._draw_dial_face(p, cx, cy, r)
         ratio = 0.0 if raw is None else max(
@@ -1523,7 +1534,10 @@ class ClusterWidget(QWidget):
 
         # 表名 + 读数窗
         self._draw_dial_label(p, cx, cy, r, f"{label} {unit}", ly_k=0.38)
-        if unit == "°C":
+        if is_rate:
+            vtxt = "--" if raw is None else rate_parts(raw)[0]
+            vcol = C(th["text_num"])
+        elif unit == "°C":
             vtxt = "--" if raw is None else f"{raw:.0f}"
             vcol = temp_color(raw, th)
         else:
@@ -1532,8 +1546,11 @@ class ClusterWidget(QWidget):
         sub = None
         sub_col = None
         if raw2 is not None:
-            up_n, up_u = rate_parts(raw2)
-            sub = f"↑{up_n}{up_u}"
+            if is_rate:
+                up_n, up_u = rate_parts(raw2)
+                sub = f"↑{up_n}{up_u}"
+            else:
+                sub = f"↑{raw2:.0f}"
             sub_col = ca2 or C(th["text_sub"])
         self._draw_readout(p, cx, cy, r, vtxt, vcol, sub, sub_col,
                            win_cy=win_cy)
@@ -1547,11 +1564,13 @@ class ClusterWidget(QWidget):
         peak_d = max(self._net_peak["down"], 0.5)
         peak_u = max(self._net_peak["up"], 0.5)
 
-        if self._needle.get("npu_load"):
-            # 指针式：长针=下行，短针=上行
+        # 指针样式：第 4 表复用 "npu_load" key，这里用 _net_mode 确认
+        if self._needle.get("npu_load") and self._net_mode:
+            # 指针式：长针=下行，短针=上行，读数窗用 rate_parts 格式化
             self._draw_needle_gauge(p, "npu_load", cx, cy, r, 0,
                                     max(peak_d, peak_u), ca, cb,
-                                    "网络", "↓↑", down, raw2=up, ca2=cb)
+                                    "网络", "↓↑", down, raw2=up, ca2=cb,
+                                    is_rate=True)
             return
 
         self._draw_dial_face(p, cx, cy, r)
@@ -1977,7 +1996,9 @@ class DashWindow(QWidget):
         self.cluster.set_extra(d.get("mem_used_gb"), d.get("mem_load"),
                                d.get("disk_c_rate"), d.get("disk_d_rate"),
                                d.get("wifi_pct"), d.get("battery_pct"),
-                               d.get("battery_state"))
+                               d.get("battery_state"),
+                               d.get("has_wifi_device", False),
+                               d.get("has_battery_device", False))
         t = d.get("cpu_temp")
         if t is not None and (self._last_temp is None
                               or abs(t - self._last_temp) >= 0.5):

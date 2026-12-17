@@ -698,7 +698,8 @@ class HybridReader:
         self._slow_tick = 0
         self._slow = {"disk_c_rate": None, "disk_d_rate": None,
                       "wifi_pct": None, "battery_pct": None,
-                      "battery_state": None}
+                      "battery_state": None,
+                      "has_wifi_device": False, "has_battery_device": False}
         print(f"[sensor] LHM={'OK' if self.lhm else 'N/A'} "
               f"NPU={'OK' if self.npu and self.npu.available() else 'N/A'} "
               f"WiFi={'OK' if self.wifi and self.wifi.available() else 'N/A'}")
@@ -723,12 +724,14 @@ class HybridReader:
                 info["disk_c_rate"] = round(rates["C"], 1)
             if "D" in rates:
                 info["disk_d_rate"] = round(rates["D"], 1)
+
+        # --- 电池：有设备就画条，没设备跳过 ---
         try:
             import psutil as pu
             b = pu.sensors_battery()
             if b is not None:
+                info["has_battery_device"] = True
                 info["battery_pct"] = round(b.percent)
-                # 电池状态：charging(充电) / discharging(放电) / full(插电已满)
                 try:
                     if b.power_plugged:
                         info["battery_state"] = ("full" if b.percent >= 99
@@ -737,23 +740,42 @@ class HybridReader:
                         info["battery_state"] = "discharging"
                 except Exception:
                     pass
+            else:
+                info["has_battery_device"] = False
         except Exception:
-            pass
-        wifi = self.wifi.read() if self.wifi else None
-        if wifi is None:  # 兜底：netsh 解析
+            info["has_battery_device"] = False
+
+        # --- WiFi：有网卡就画条，没网卡跳过 ---
+        # wifi.available() = 枚举到 WiFi 网卡；read() 返回 None 表示未连接/信号 0
+        if self.wifi is not None and self.wifi.available():
+            info["has_wifi_device"] = True
+            wifi = self.wifi.read()
+            if wifi is None:
+                # 网卡存在但未连接，信号显示 0%（而不是隐藏）
+                info["wifi_pct"] = 0
+            else:
+                info["wifi_pct"] = wifi
+        else:
+            info["has_wifi_device"] = False
+            # 兜底：netsh 解析（有些环境 wlanapi 初始化失败但 netsh 可用）
             try:
                 import subprocess
                 r = subprocess.run(["netsh", "wlan", "show", "interfaces"],
                                    capture_output=True, text=True, timeout=3,
                                    creationflags=getattr(
                                        subprocess, "CREATE_NO_WINDOW", 0))
-                for line in r.stdout.splitlines():
-                    if ("信号" in line or "Signal" in line) and "%" in line:
-                        wifi = int(line.split(":")[-1].strip().rstrip("%"))
-                        break
+                if "BSSID" in r.stdout or "SSID" in r.stdout:
+                    # 有 WiFi 接口（netsh 能列出）
+                    info["has_wifi_device"] = True
+                    for line in r.stdout.splitlines():
+                        if ("信号" in line or "Signal" in line) and "%" in line:
+                            info["wifi_pct"] = int(
+                                line.split(":")[-1].strip().rstrip("%"))
+                            break
+                    if "wifi_pct" not in info:
+                        info["wifi_pct"] = 0
             except Exception:
                 pass
-        info["wifi_pct"] = wifi
         return info
 
     def read(self):
